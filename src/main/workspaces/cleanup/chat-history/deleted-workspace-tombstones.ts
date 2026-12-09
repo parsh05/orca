@@ -1,5 +1,5 @@
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { realpath, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import {
   LOCAL_EXECUTION_HOST_ID,
   normalizeExecutionHostId
@@ -134,15 +134,21 @@ export function readFolderWorkspaceCapturedSessions(
 }
 
 /**
- * Canonical containment check for an existing folder workspace: resolves symlinks and `..` before
- * checking `isPathInsideOrEqual`, and rejects outward symlinks or traversal outside `folderPath`.
+ * Canonical containment check for an existing folder workspace: resolves symlinks via `realpath`
+ * before checking `isPathInsideOrEqual`, and rejects `..` segments and dangling/outward symlinks.
  */
 export async function isCwdInsideExistingFolder(
   cwd: string | null | undefined,
   folderPath: string,
   realFolder?: string | null
 ): Promise<boolean> {
-  if (!cwd || !folderPath || parseWslUncPath(cwd) || parseWslUncPath(folderPath)) {
+  if (
+    !cwd ||
+    !folderPath ||
+    parseWslUncPath(cwd) ||
+    parseWslUncPath(folderPath) ||
+    cwd.split(/[\\/]+/).includes('..')
+  ) {
     return false
   }
   const canonicalFolder =
@@ -154,11 +160,14 @@ export async function isCwdInsideExistingFolder(
   if (realCwd) {
     return isPathInsideOrEqual(canonicalFolder, realCwd)
   }
-  // If `cwd` is a deleted subdirectory, walk up to its deepest existing ancestor and resolve.
-  const normalizedCwd = resolve(cwd)
-  let current = normalizedCwd
+  // If `cwd` is a deleted subdirectory, walk up raw segments; reject any dangling symlink.
+  let current = cwd
   const rest: string[] = []
   for (;;) {
+    const linkStats = await lstat(current).catch(() => null)
+    if (linkStats?.isSymbolicLink()) {
+      return false
+    }
     const parent = dirname(current)
     if (parent === current) {
       return false
@@ -171,7 +180,7 @@ export async function isCwdInsideExistingFolder(
     current = parent
     const realAncestor = await realpath(current).catch(() => null)
     if (realAncestor) {
-      return isPathInsideOrEqual(canonicalFolder, resolve(realAncestor, ...rest))
+      return isPathInsideOrEqual(canonicalFolder, join(realAncestor, ...rest))
     }
   }
 }
