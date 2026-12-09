@@ -16,6 +16,7 @@ import {
 } from './deleted-workspace-other-agents'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { readListedFolders, readWorkspaceParents } from './deleted-workspace-folders'
+import { sweepDeletedFolderWorkspaceSessions } from './deleted-workspace-folder-sessions'
 import { mergeTombstoneKeys, readFolderWorkspaceTombstoneIds } from './deleted-workspace-tombstones'
 import {
   sweepGoneWorkspaceFolderGroups,
@@ -205,6 +206,7 @@ export async function sweepDeletedWorkspaceChatHistory(
     },
     deps.prepareTargets ? (groups) => deps.prepareTargets?.(groups.flat()) : undefined
   )
+  await sweepDeletedFolderWorkspaceSessions(deps, scope, transcripts, agents, kept)
   const unsupportedAgentCount = await countOtherAgentsInGoneFolders(
     partitioned.otherAgentCwds,
     parents.ids,
@@ -217,16 +219,17 @@ export async function sweepDeletedWorkspaceChatHistory(
   agents.otherAgents.kept += unsupportedAgentCount
   const transcriptsMs = Math.round(performance.now() - transcriptsStarted)
   if (deps.isEnabled()) {
-    const summary = buildChatHistorySweepSummary({
-      listed: sessions.length,
-      transcripts,
-      groupKept,
-      ...kept,
-      codexKept: deps.codexKept,
-      listMs,
-      transcriptsMs
-    })
-    ;(deps.onSummary ?? logChatHistorySweepSummary)(summary)
+    ;(deps.onSummary ?? logChatHistorySweepSummary)(
+      buildChatHistorySweepSummary({
+        listed: sessions.length,
+        transcripts,
+        groupKept,
+        ...kept,
+        codexKept: deps.codexKept,
+        listMs,
+        transcriptsMs
+      })
+    )
   }
   const telemetry = buildCleanupTelemetry({
     outcome: transcripts.resumeAfter ? 'budget_resumed' : 'completed',
@@ -270,21 +273,19 @@ export function deleteChatHistoryOfDeletedWorkspaces(
       const others = targets.filter((t) => t.agent !== 'codex')
       const codex = targets.filter((t) => t.agent === 'codex')
       const empty: ChatHistorySweepResult = { deleted: 0, failed: 0, freedBytes: 0 }
-      const swept =
-        others.length > 0
-          ? await deleteHostAiVaultSessionsPermanently(others, shouldDelete, signal)
-          : empty
-      const rollouts =
-        codex.length > 0
-          ? await deleteCodexRolloutsPermanently(
-              codex,
-              shouldDelete,
-              listCodexHomes,
-              references,
-              stillGone,
-              { referenceScope: 'backfill', writerLocks, reconciler, kept: codexKept, signal }
-            )
-          : empty
+      const swept = others.length
+        ? await deleteHostAiVaultSessionsPermanently(others, shouldDelete, signal)
+        : empty
+      const rollouts = codex.length
+        ? await deleteCodexRolloutsPermanently(
+            codex,
+            shouldDelete,
+            listCodexHomes,
+            references,
+            stillGone,
+            { referenceScope: 'backfill', writerLocks, reconciler, kept: codexKept, signal }
+          )
+        : empty
       return buildSplitTranscriptResult(others.length, swept, codex.length, rollouts)
     },
     deleteOtherAgentSessions: deleteHostOtherAgentSessions,

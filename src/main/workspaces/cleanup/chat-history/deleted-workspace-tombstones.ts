@@ -8,6 +8,8 @@ import { parseWslUncPath } from '../../../../shared/file-access/wsl-paths'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import {
   DELETED_WORKSPACE_FOLDER_TOMBSTONE_MAX_AGE_MS,
+  normalizeCapturedDeletedWorkspaceSessions,
+  type CapturedDeletedWorkspaceSession,
   type DeletedWorkspaceFolderTombstone
 } from '../../../../shared/workspace-cleanup/deleted-workspace-folder-tombstone'
 import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
@@ -53,10 +55,12 @@ export function recordDeletedWorkspaceTombstoneFromLifecycle(
     return false
   }
   const priorPaths = sanitizeLocalPaths(event.path, event.priorPaths)
+  const capturedSessions = normalizeCapturedDeletedWorkspaceSessions(event.capturedSessions)
   store.recordDeletedWorkspaceFolder(
     {
       path: event.path,
       ...(priorPaths ? { priorPaths } : {}),
+      ...(capturedSessions ? { capturedSessions } : {}),
       worktreeId: event.worktreeId,
       removedAt: now
     },
@@ -94,6 +98,38 @@ export function readFolderWorkspaceTombstoneIds(
     )
   }
   return ids
+}
+
+export type DeletedFolderCapturedSessionsEntry = {
+  workspaceId: string
+  folderPath: string
+  removedAt: number
+  capturedSessions: CapturedDeletedWorkspaceSession[]
+}
+
+/** Active folder-workspace tombstones that captured terminal-agent provider session IDs. */
+export function readFolderWorkspaceCapturedSessions(
+  store: Pick<RuntimeStore, 'getDeletedWorkspaceFolders'>,
+  now = Date.now()
+): DeletedFolderCapturedSessionsEntry[] {
+  const out: DeletedFolderCapturedSessionsEntry[] = []
+  for (const entry of readActiveDeletedWorkspaceTombstones(store, now)) {
+    if (
+      parseWorkspaceKey(entry.worktreeId)?.type !== 'folder' ||
+      !entry.capturedSessions?.length ||
+      !isAbsolute(entry.path) ||
+      parseWslUncPath(entry.path)
+    ) {
+      continue
+    }
+    out.push({
+      workspaceId: entry.worktreeId,
+      folderPath: entry.path,
+      removedAt: entry.removedAt,
+      capturedSessions: entry.capturedSessions
+    })
+  }
+  return out
 }
 
 export function mergeTombstoneKeys(

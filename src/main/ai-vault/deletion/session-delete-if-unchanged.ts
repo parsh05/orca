@@ -1,7 +1,9 @@
+import { realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AiVaultDeletableAgent } from '../../../shared/ai-vault/contracts/ai-vault-session-deletion'
 import { isAiVaultDatabaseRowAgent } from '../../../shared/ai-vault/contracts/ai-vault-session-deletion'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
+import { normalizeRuntimePathForComparison } from '../../../shared/file-access/cross-platform-path'
 import { buildOpenCodeSqliteCandidatePath } from '../../../shared/agent-session/lifecycle/provider-handles/opencode-sqlite-session-path'
 import { WORKSPACE_CLEANUP_RULE_GRACE_MS } from '../../../shared/workspace-cleanup/workspace-cleanup-evaluation'
 import {
@@ -46,6 +48,8 @@ export type DeleteSessionIfUnchangedTarget = {
   sessionId: string
   listedModifiedAt: string
   folderKey: string
+  /** When set, verifies `cwd` is inside this existing folder (deleted folder workspace). */
+  expectedFolderPath?: string
   removedAt?: number
 }
 export type DeleteSessionsIfUnchangedRequest = {
@@ -72,12 +76,30 @@ export type DeleteSessionsIfUnchangedResult = {
 const mtimeMs = (ns: bigint): number => Number(ns / 1_000_000n)
 const isIdleBeforeRemoved = (ms: number, now: number, removedAt?: number): boolean =>
   now - ms >= WORKSPACE_CLEANUP_RULE_GRACE_MS && (removedAt === undefined || ms <= removedAt)
-const inGoneFolder = async (
+const isPathInFolder = (cwd: string, folder: string): boolean => {
+  const c = normalizeRuntimePathForComparison(cwd)
+  const f = normalizeRuntimePathForComparison(folder)
+  return c === f || c.startsWith(`${f}/`)
+}
+const cwdMatchesTarget = async (
   cwd: string | null | undefined,
-  folderKey: string
+  target: DeleteSessionIfUnchangedTarget
 ): Promise<boolean> => {
-  const folder = cwd ? await goneFolderOf(cwd) : null
-  return folder !== null && goneFolderKey(folder) === folderKey
+  if (!cwd) {
+    return false
+  }
+  if (target.expectedFolderPath) {
+    if (isPathInFolder(cwd, target.expectedFolderPath)) {
+      return true
+    }
+    const [realCwd, realFolder] = await Promise.all([
+      realpath(cwd).catch(() => null),
+      realpath(target.expectedFolderPath).catch(() => null)
+    ])
+    return Boolean(realCwd && realFolder && isPathInFolder(realCwd, realFolder))
+  }
+  const folder = await goneFolderOf(cwd)
+  return folder !== null && goneFolderKey(folder) === target.folderKey
 }
 const timeGuardFailure = (
   ms: number,
@@ -129,7 +151,7 @@ async function deleteOpenCodeIfUnchanged(
   if (timeIssue) {
     return { outcome: 'kept', reason: timeIssue }
   }
-  if (!(await inGoneFolder(parsed.cwd, target.folderKey))) {
+  if (!(await cwdMatchesTarget(parsed.cwd, target))) {
     return { outcome: 'kept', reason: 'resumedElsewhere' }
   }
   signal?.throwIfAborted()
@@ -218,7 +240,7 @@ async function deleteFileTargetIfUnchanged(
   } else if (target.agent === 'cursor' && cwd === null) {
     cwd = await readCursorDesktopProjectCwd(target.filePath, signal).catch(() => null)
   }
-  if (!cwd || !(await inGoneFolder(cwd, target.folderKey))) {
+  if (!cwd || !(await cwdMatchesTarget(cwd, target))) {
     return { outcome: 'kept', reason: cwd ? 'resumedElsewhere' : 'unreadable' }
   }
   const [mainAfter, afterSnap] = await Promise.all([
