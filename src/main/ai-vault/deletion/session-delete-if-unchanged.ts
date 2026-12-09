@@ -1,15 +1,14 @@
-import { realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AiVaultDeletableAgent } from '../../../shared/ai-vault/contracts/ai-vault-session-deletion'
 import { isAiVaultDatabaseRowAgent } from '../../../shared/ai-vault/contracts/ai-vault-session-deletion'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
-import { normalizeRuntimePathForComparison } from '../../../shared/file-access/cross-platform-path'
 import { buildOpenCodeSqliteCandidatePath } from '../../../shared/agent-session/lifecycle/provider-handles/opencode-sqlite-session-path'
 import { WORKSPACE_CLEANUP_RULE_GRACE_MS } from '../../../shared/workspace-cleanup/workspace-cleanup-evaluation'
 import {
   goneFolderKey,
   goneFolderOf
 } from '../../workspaces/cleanup/chat-history/gone-folder-identity'
+import { isCwdInsideExistingFolder } from '../../workspaces/cleanup/chat-history/deleted-workspace-tombstones'
 import { parseAgentSessionFile } from '../parsing/session-scanner-agent-parser'
 import {
   createAntigravityWorkspaceResolver,
@@ -76,11 +75,6 @@ export type DeleteSessionsIfUnchangedResult = {
 const mtimeMs = (ns: bigint): number => Number(ns / 1_000_000n)
 const isIdleBeforeRemoved = (ms: number, now: number, removedAt?: number): boolean =>
   now - ms >= WORKSPACE_CLEANUP_RULE_GRACE_MS && (removedAt === undefined || ms <= removedAt)
-const isPathInFolder = (cwd: string, folder: string): boolean => {
-  const c = normalizeRuntimePathForComparison(cwd)
-  const f = normalizeRuntimePathForComparison(folder)
-  return c === f || c.startsWith(`${f}/`)
-}
 const cwdMatchesTarget = async (
   cwd: string | null | undefined,
   target: DeleteSessionIfUnchangedTarget
@@ -89,14 +83,7 @@ const cwdMatchesTarget = async (
     return false
   }
   if (target.expectedFolderPath) {
-    if (isPathInFolder(cwd, target.expectedFolderPath)) {
-      return true
-    }
-    const [realCwd, realFolder] = await Promise.all([
-      realpath(cwd).catch(() => null),
-      realpath(target.expectedFolderPath).catch(() => null)
-    ])
-    return Boolean(realCwd && realFolder && isPathInFolder(realCwd, realFolder))
+    return isCwdInsideExistingFolder(cwd, target.expectedFolderPath)
   }
   const folder = await goneFolderOf(cwd)
   return folder !== null && goneFolderKey(folder) === target.folderKey

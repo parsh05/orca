@@ -1,9 +1,10 @@
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
 import {
   LOCAL_EXECUTION_HOST_ID,
   normalizeExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
+import { isPathInsideOrEqual } from '../../../../shared/file-access/cross-platform-path'
 import { parseWslUncPath } from '../../../../shared/file-access/wsl-paths'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import {
@@ -130,6 +131,49 @@ export function readFolderWorkspaceCapturedSessions(
     })
   }
   return out
+}
+
+/**
+ * Canonical containment check for an existing folder workspace: resolves symlinks and `..` before
+ * checking `isPathInsideOrEqual`, and rejects outward symlinks or traversal outside `folderPath`.
+ */
+export async function isCwdInsideExistingFolder(
+  cwd: string | null | undefined,
+  folderPath: string,
+  realFolder?: string | null
+): Promise<boolean> {
+  if (!cwd || !folderPath || parseWslUncPath(cwd) || parseWslUncPath(folderPath)) {
+    return false
+  }
+  const canonicalFolder =
+    realFolder !== undefined ? realFolder : await realpath(folderPath).catch(() => null)
+  if (!canonicalFolder) {
+    return false
+  }
+  const realCwd = await realpath(cwd).catch(() => null)
+  if (realCwd) {
+    return isPathInsideOrEqual(canonicalFolder, realCwd)
+  }
+  // If `cwd` is a deleted subdirectory, walk up to its deepest existing ancestor and resolve.
+  const normalizedCwd = resolve(cwd)
+  let current = normalizedCwd
+  const rest: string[] = []
+  for (;;) {
+    const parent = dirname(current)
+    if (parent === current) {
+      return false
+    }
+    const name = basename(current)
+    if (name === '..' || name === '.') {
+      return false
+    }
+    rest.unshift(name)
+    current = parent
+    const realAncestor = await realpath(current).catch(() => null)
+    if (realAncestor) {
+      return isPathInsideOrEqual(canonicalFolder, resolve(realAncestor, ...rest))
+    }
+  }
 }
 
 export function mergeTombstoneKeys(
